@@ -22,7 +22,8 @@ var mode := "fold"  # fold, cut, pick, base
 var grid := true
 var step := 1.0  # cm between grid points
 var picked_line := -1
-var clash := {}
+var clash := {}  # and folds too thick to make
+var steps := {}  # line -> the step it's folded in (1, 2, ...)
 var zoom := 20.0  # px per cm
 var off := Vector2.ZERO  # where the sheet's corner is, px
 var _from = null  # drawing: the start point (cm)
@@ -116,7 +117,7 @@ func release() -> void:
 			var cl: Array = pat.clip(from, _to)
 			if not cl.is_empty():
 				var before: Dictionary = pat.to_dict()
-				pat.lines.append({"a": cl[0], "b": cl[1], "kind": mode, "angle": 90.0 if mode == "fold" else 0.0})
+				pat.lines.append({"a": cl[0], "b": cl[1], "kind": mode, "angle": 90.0 if mode == "fold" else 0.0, "step": pat.next_step()})
 				pat.build()
 				picked_line = pat.lines.size() - 1
 				changed.emit(before)
@@ -225,7 +226,9 @@ func _draw() -> void:
 		var l: Dictionary = pat.lines[picked_line]
 		draw_line(px(l.a), px(l.b), PICK, 10.0, true)
 	for i in pat.lines.size():
-		_line(i)
+		_line(i, false)
+	for i in pat.lines.size():
+		_line(i, true)
 	if picked_line >= 0 and picked_line < pat.lines.size():
 		var l: Dictionary = pat.lines[picked_line]
 		for e in [l.a, l.b]:
@@ -268,28 +271,38 @@ func _grid() -> void:
 		n += 1
 
 
-func _line(i: int) -> void:
+## A line (or, label: how far and when it folds, over all the lines).
+func _line(i: int, label: bool) -> void:
 	var l: Dictionary = pat.lines[i]
 	var a := px(l.a)
 	var b := px(l.b)
 	if l.kind == "cut":
-		draw_line(a, b, CUT, 3.0, true)
+		if not label:
+			draw_line(a, b, CUT, 3.0, true)
 		return
 	var col := VALLEY if l.angle >= 0.0 else MOUNTAIN
 	if pat.loose.has(i):
 		col = LOOSE
+	if label:
+		_label(i, a, b, col)
+		return
 	if clash.has(i):
 		draw_line(a, b, Color(1, 0.1, 0.1, 0.45), 9.0, true)
 	if l.angle >= 0.0:
 		_dashed(a, b, col, 3.0, [10.0, 7.0])
 	else:
 		_dashed(a, b, col, 3.0, [12.0, 5.0, 3.0, 5.0])
-	# how far it folds
+
+
+func _label(i: int, a: Vector2, b: Vector2, col: Color) -> void:
+	var l: Dictionary = pat.lines[i]
 	var d := (b - a).normalized()
 	var n := Vector2(-d.y, d.x)
 	if n.y > 0.0 or (n.y == 0.0 and n.x > 0.0):
 		n = -n
 	var txt := "%d°" % roundi(absf(l.angle))
+	if steps.has(i) and steps.values().max() > 1:
+		txt = "%d: %s" % [steps[i], txt]
 	var m := (a + b) * 0.5 + n * 14.0
 	var sz := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
 	draw_rect(Rect2(m - sz * 0.5 - Vector2(3, 0), sz + Vector2(6, 0)), Color(1, 1, 1, 0.75))

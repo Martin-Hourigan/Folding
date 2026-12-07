@@ -2,6 +2,7 @@ extends SceneTree
 ## Headless checks: godot --headless --path . --script res://tests/checks.gd
 
 const Pattern = preload("res://scripts/pattern.gd")
+const Examples = preload("res://scripts/examples.gd")
 
 var errors := 0
 
@@ -16,6 +17,11 @@ func _init() -> void:
 	_tray()
 	_clash()
 	_saving()
+	_thick_fold_over()
+	_thick_wall()
+	_halved()
+	_too_thick()
+	_examples()
 	print("errors: %d" % errors)
 	quit(1 if errors else 0)
 
@@ -26,12 +32,13 @@ func check(ok: bool, what: String) -> void:
 		print("FAIL: " + what)
 
 
-func _pat(lines: Array, w := 30.0, h := 20.0) -> Object:
+func _pat(lines: Array, w := 30.0, h := 20.0, mm := 0.0) -> Object:
 	var p = Pattern.new()
 	p.w = w
 	p.h = h
+	p.card_mm = mm
 	for l in lines:
-		p.lines.append({"a": l[0], "b": l[1], "kind": l[2], "angle": float(l[3]) if l.size() > 3 else 0.0})
+		p.lines.append({"a": l[0], "b": l[1], "kind": l[2], "angle": float(l[3]) if l.size() > 3 else 0.0, "step": p.lines.size() + 1})
 	p.build()
 	return p
 
@@ -62,7 +69,7 @@ func _one_fold() -> void:
 
 
 func _valley_lifts() -> void:
-	for dir in [[Vector2(10, 0), Vector2(10, 20)], [Vector2(10, 20), Vector2(10, 0)]]:
+	for dir in [[Vector2(10, 0), Vector2(10, 20)], [Vector2(10, 20), Vector2(10, 0)]]:  # no thickness
 		var p = _pat([[dir[0], dir[1], "fold", 90]])
 		p.base = Vector2(20, 10)
 		p.build()
@@ -119,11 +126,12 @@ func _slit_and_poke() -> void:
 
 
 func _tray() -> void:
-	var p = _pat(tray())
+	var p = _pat(tray(), 30.0, 20.0, 3.0)
 	check(p.pieces.size() == 1, "tray is one piece")
 	check(p.faces.size() == 9, "tray faces (%d)" % p.faces.size())
 	var r: Dictionary = p.fold(1.0)
-	check(r.clash.is_empty(), "tray folds without clashes")
+	check(r.clash.is_empty(), "tray folds without clashes %s" % r.clash)
+	check(r.strain.is_empty(), "3 mm card is thin enough for the tray")
 	var top := -INF
 	for i in p.faces.size():
 		var c: Vector2 = p.faces[i].centre
@@ -159,3 +167,91 @@ func _saving() -> void:
 	var q = Pattern.new()
 	q.from_dict(JSON.parse_string(JSON.stringify(p.to_dict())))
 	check(q.lines.size() == p.lines.size() and q.faces.size() == p.faces.size() and q.root == p.root, "save and load")
+
+
+## The middle of face f's sheet, folded, at flat point c.
+func _at(p, r: Dictionary, f: int, c: Vector2) -> Vector3:
+	return r.tf[f] * Vector3(c.x, 0, c.y)
+
+
+func _thick_fold_over() -> void:
+	# folded over flat, the flap lies one thickness on top
+	for mm in [3.0, 0.5]:
+		var p = _pat([[Vector2(10, 0), Vector2(10, 20), "fold", 180]], 30.0, 20.0, mm)
+		p.base = Vector2(20, 10)
+		p.build()
+		var r: Dictionary = p.fold(1.0)
+		var f: int = p.face_at(Vector2(5, 10))
+		var top := _at(p, r, f, Vector2(5, 10))
+		check(absf(top.y - mm / 10.0) < 0.001, "folded over, %s mm card sits one thickness up (%f)" % [mm, top.y])
+		# the bend takes its length from the flap: the far edge ends short of where it was
+		var edge := _at(p, r, f, Vector2(0, 10))
+		# half the bend's length comes off each side of the fold: the flap's edge lands back where it would
+		check(absf(edge.x - 20.0) < 0.01, "the bend keeps the length (%f)" % edge.x)
+
+
+func _thick_wall() -> void:
+	# a wall stood up on 3 mm card: its middle rises from the bend's top
+	var p = _pat([[Vector2(10, 0), Vector2(10, 20), "fold", 90]], 30.0, 20.0, 3.0)
+	p.base = Vector2(20, 10)
+	p.build()
+	var r: Dictionary = p.fold(1.0)
+	var f: int = p.face_at(Vector2(5, 10))
+	var top := _at(p, r, f, Vector2(0, 10))
+	var rad := 0.15
+	var s := rad * PI / 4.0
+	check(absf(top.y - (rad + 10.0 - s)) < 0.01, "a wall's top is its length less the bend (%f)" % top.y)
+	check(absf(top.x - (10.0 + s - rad)) < 0.01, "the wall stands just past the fold (%f)" % top.x)
+
+
+func _halved() -> void:
+	var p = Pattern.new()
+	p.from_dict(Examples.make("Halved x3"))
+	var r: Dictionary = p.fold(1.0)
+	check(r.clash.is_empty(), "halved three times: no clashes %s" % r.clash)
+	check(r.strain.is_empty(), "paper halves three times %s" % r.strain)
+	var th: float = p.thickness()
+	var hs := []
+	for i in p.faces.size():
+		var c: Vector2 = p.faces[i].centre
+		hs.append(snappedf(_at(p, r, i, c).y / th, 0.01))
+	hs.sort()
+	check(p.faces.size() == 8, "eight layers")
+	var ok := true
+	for i in hs.size():
+		if absf(hs[i] - i) > 0.2:
+			ok = false
+	check(ok, "the eight layers stack one on another %s" % [hs])
+	var nest: Dictionary = r.nest
+	var most := 0
+	for k in nest.values():
+		most = maxi(most, k)
+	check(most == 3, "the last fold wraps round three layers inside it (%d)" % most)
+
+
+func _too_thick() -> void:
+	# a strip 3 mm wide can't be folded over in 1 cm card
+	var p = _pat([[Vector2(0.3, 0), Vector2(0.3, 20), "fold", 180]], 30.0, 20.0, 10.0)
+	check(not p.fold(1.0).strain.is_empty(), "too thick to fold a thin strip over")
+	# the same strip at a right angle in thin card is fine
+	p.card_mm = 0.5
+	p.lines[0].angle = 90.0
+	check(p.fold(1.0).strain.is_empty(), "thin card folds a thin strip")
+	# a square halved three times in 1 cm card: the last bend round three layers needs more than there is
+	var q = Pattern.new()
+	var d: Dictionary = Examples.make("Halved x3")
+	d.stuff = "card"
+	d.card_mm = 10.0
+	q.from_dict(d)
+	check(not q.fold(1.0).strain.is_empty(), "thick card can't be halved three times")
+	d.card_mm = 2.0
+	q.from_dict(d)
+	check(q.fold(1.0).strain.is_empty(), "2 mm card can (%s)" % q.fold(1.0).strain)
+
+
+func _examples() -> void:
+	for e in Examples.NAMES:
+		var p = Pattern.new()
+		p.from_dict(Examples.make(e))
+		var r: Dictionary = p.fold(1.0)
+		check(r.clash.is_empty() and r.strain.is_empty(), "example %s folds (%s %s)" % [e, r.clash, r.strain])

@@ -9,6 +9,7 @@ const Pattern = preload("res://scripts/pattern.gd")
 const FlatView = preload("res://scripts/flat_view.gd")
 const FoldView = preload("res://scripts/fold_view.gd")
 const Update = preload("res://scripts/update.gd")
+const Examples = preload("res://scripts/examples.gd")
 
 const BAR := 64.0
 const CURRENT := "user://current.json"
@@ -30,6 +31,7 @@ var _pinch_d := 0.0
 var _pinch_c := Vector2.ZERO
 var _playing := false
 var _toast_left := 0.0
+var _zoom := 1.0  # dev: the 3D view this much closer
 
 # the bar, the line panel, the fold controls, the menu
 var _tools := {}
@@ -49,6 +51,8 @@ var _saved_list: VBoxContainer
 var _w_spin: SpinBox
 var _h_spin: SpinBox
 var _stuff_btns := {}
+var _mm_spin: SpinBox
+var _step_lbl: Label
 var _update_menu_btn: Button
 var _toast: Label
 
@@ -91,6 +95,7 @@ func _ready() -> void:
 	_layout()
 	flat.fit()
 	_after()
+	fold.pinch(_zoom)
 	if FileAccess.file_exists(Update.APK):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(Update.APK))
 	if OS.get_name() == "Android":
@@ -116,6 +121,13 @@ func _args() -> void:
 				_fold_amount.set_value_no_signal(fold.t)
 			"--yaw":
 				fold.yaw = float(a[i + 1])
+			"--pitch":
+				fold.pitch = float(a[i + 1])
+			"--zoom":
+				_zoom = float(a[i + 1])
+			"--mm":
+				pat.stuff = "card"
+				pat.card_mm = float(a[i + 1])
 	if "--menu" in a:
 		_open_menu()
 
@@ -245,6 +257,14 @@ func _build_line_panel() -> void:
 		var b := _btn(s[0], _set_angle.bind(s[1], "quick"))
 		b.size_flags_horizontal = SIZE_EXPAND_FILL
 		q.add_child(b)
+	var srow := HBoxContainer.new()
+	arow.add_child(srow)
+	srow.add_child(_btn("Sooner", _move_step.bind(-1)))
+	_step_lbl = Label.new()
+	_step_lbl.size_flags_horizontal = SIZE_EXPAND_FILL
+	_step_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	srow.add_child(_step_lbl)
+	srow.add_child(_btn("Later", _move_step.bind(1)))
 	_line_panel.visible = false
 
 
@@ -323,18 +343,27 @@ func _build_menu() -> void:
 	var st := HBoxContainer.new()
 	col.add_child(st)
 	var group := ButtonGroup.new()
-	for s in [["card", "Cardboard"], ["paper", "Paper"]]:
+	for s in [["card", "Cardboard"], ["paper", "Paper (0.1 mm)"]]:
 		var b := _btn(s[1], _set_stuff.bind(s[0]), true)
 		b.button_group = group
 		_stuff_btns[s[0]] = b
 		st.add_child(b)
+		if s[0] == "card":
+			_mm_spin = SpinBox.new()
+			_mm_spin.min_value = 0.2
+			_mm_spin.max_value = 20.0
+			_mm_spin.step = 0.1
+			_mm_spin.suffix = "mm"
+			_mm_spin.custom_minimum_size = Vector2(130, 0)
+			_mm_spin.value_changed.connect(_set_mm)
+			st.add_child(_mm_spin)
 	col.add_child(HSeparator.new())
 	var ex := HBoxContainer.new()
 	col.add_child(ex)
 	var el := Label.new()
 	el.text = "Examples"
 	ex.add_child(el)
-	for e in ["Tray", "Tent card", "Box"]:
+	for e in Examples.NAMES:
 		ex.add_child(_btn(e, func(): _example(e); _menu.visible = false))
 	_update_menu_btn = _btn("Check for updates", _update_tap)
 	col.add_child(_update_menu_btn)
@@ -398,7 +427,7 @@ func _next_view() -> void:
 
 func _process(delta: float) -> void:
 	if _playing:
-		fold.t = minf(fold.t + delta * 0.5, 1.0)
+		fold.t = minf(fold.t + delta / (1.2 * maxf(1.0, fold.steps)), 1.0)
 		_fold_amount.set_value_no_signal(fold.t)
 		fold.rebuild()
 		if fold.t >= 1.0:
@@ -536,10 +565,12 @@ func _after() -> void:
 		flat.picked_line = -1
 	fold.picked_line = flat.picked_line
 	fold.rebuild()
-	flat.clash = fold.clash
+	flat.clash = fold.clash.merged(fold.strain)
+	flat.steps = fold.line_steps
 	flat.queue_redraw()
 	_refresh_line_panel()
 	_stuff_btns[pat.stuff].button_pressed = true
+	_mm_spin.set_value_no_signal(pat.card_mm)
 	_save_current()
 
 
@@ -569,8 +600,11 @@ func _refresh_line_panel() -> void:
 		_angle_lbl.text = "%s %d°" % ["Valley" if a > 0 else "Mountain", absi(a)]
 	if pat.loose.has(i) and l.kind == "fold":
 		_angle_lbl.text += "  (folds nothing)"
+	elif fold.strain.has(i):
+		_angle_lbl.text += "  (too thick)"
 	elif fold.clash.has(i):
 		_angle_lbl.text += "  (doesn't meet)"
+	_step_lbl.text = "Fold %d of %d" % [fold.line_steps.get(i, 0), fold.steps] if fold.line_steps.has(i) else "Not folded"
 
 
 func _set_kind(k: String) -> void:
@@ -593,6 +627,32 @@ func _set_angle(v: float, how: String) -> void:
 	var before: Dictionary = pat.to_dict()
 	pat.lines[i].angle = clampf(v, -180.0, 180.0)
 	_changed(before, "angle %d" % i if how == "slide" else "")
+
+
+## Fold the picked line sooner or later: it swaps places with the fold made
+## just before (or after) it.
+func _move_step(by: int) -> void:
+	var i: int = flat.picked_line
+	if i < 0:
+		return
+	var mine := int(pat.lines[i].step)
+	var others := []
+	for l in pat.lines:
+		if l.kind == "fold" and int(l.step) != mine and not int(l.step) in others:
+			others.append(int(l.step))
+	others.sort()
+	var to := -1
+	for o in others:
+		if (by < 0 and o < mine) or (by > 0 and o > mine and to < 0):
+			to = o
+	if to < 0:
+		return
+	var before: Dictionary = pat.to_dict()
+	for l in pat.lines:
+		if int(l.step) == to:
+			l.step = mine
+	pat.lines[i].step = to
+	_changed(before)
 
 
 func _delete_line() -> void:
@@ -634,9 +694,18 @@ func _set_stuff(s: String) -> void:
 	_changed(before)
 
 
+func _set_mm(v: float) -> void:
+	if is_equal_approx(pat.card_mm, v):
+		return
+	var before: Dictionary = pat.to_dict()
+	pat.card_mm = v
+	pat.stuff = "card"
+	_changed(before, "mm")
+
+
 func _new_sheet(w: float, h: float) -> void:
 	var before: Dictionary = pat.to_dict()
-	pat.from_dict({"w": w, "h": h, "stuff": pat.stuff, "lines": []})
+	pat.from_dict({"w": w, "h": h, "stuff": pat.stuff, "card_mm": pat.card_mm, "lines": []})
 	design = "Design"
 	_name_edit.text = ""
 	flat.picked_line = -1
@@ -655,43 +724,7 @@ func _fresh_view() -> void:
 
 func _example(e: String) -> void:
 	var before: Dictionary = pat.to_dict()
-	var d := {"w": 30.0, "h": 20.0, "stuff": "card", "lines": []}
-	var ls: Array = []
-	match e:
-		"Tray":  # a base with four walls; the corner tabs fold round to glue
-			for l in [[5, 5, 25, 5, 90], [5, 15, 25, 15, 90], [5, 5, 5, 15, 90], [25, 5, 25, 15, 90],
-					[0, 5, 5, 5, 90], [25, 5, 30, 5, 90], [0, 15, 5, 15, 90], [25, 15, 30, 15, 90]]:
-				ls.append(_l(l, "fold"))
-			for l in [[5, 0, 5, 5], [25, 0, 25, 5], [5, 15, 5, 20], [25, 15, 25, 20]]:
-				ls.append(_l(l, "cut"))
-		"Tent card":  # three strips folded into a triangle
-			d.w = 21.0
-			d.h = 15.0
-			ls.append(_l([0, 5, 21, 5, 120], "fold"))
-			ls.append(_l([0, 10, 21, 10, 120], "fold"))
-		"Box":  # a cube: a cross of six squares with glue tabs
-			d.w = 32.0
-			d.h = 26.0
-			var s := 6.0
-			var x0 := 7.0
-			var y0 := 1.0
-			# the column of four squares down the middle (x0+s .. x0+2s), and the two arms
-			var cx := x0 + s
-			for k in range(1, 4):
-				ls.append(_l([cx, y0 + k * s, cx + s, y0 + k * s, 90], "fold"))
-			ls.append(_l([cx, y0 + s, cx, y0 + 2 * s, 90], "fold"))
-			ls.append(_l([cx + s, y0 + s, cx + s, y0 + 2 * s, 90], "fold"))
-			# the outline of the cross is cut; the sheet round it is offcut
-			var out := [[cx, y0], [cx + s, y0], [cx + s, y0 + s], [cx + 2 * s, y0 + s], [cx + 2 * s, y0 + 2 * s],
-				[cx + s, y0 + 2 * s], [cx + s, y0 + 4 * s], [cx, y0 + 4 * s], [cx, y0 + 2 * s], [cx - s, y0 + 2 * s],
-				[cx - s, y0 + s], [cx, y0 + s]]
-			for k in out.size():
-				var a: Array = out[k]
-				var b: Array = out[(k + 1) % out.size()]
-				ls.append(_l([a[0], a[1], b[0], b[1]], "cut"))
-			d.base = [cx + s * 0.5, y0 + s * 1.5]
-	d.lines = ls
-	pat.from_dict(d)
+	pat.from_dict(Examples.make(e))
 	design = e
 	if _name_edit != null:
 		_name_edit.text = e
@@ -701,10 +734,6 @@ func _example(e: String) -> void:
 	if is_inside_tree() and flat.size.x > 0.0:
 		_after()
 		_fresh_view()
-
-
-func _l(v: Array, kind: String) -> Dictionary:
-	return {"a": [v[0], v[1]], "b": [v[2], v[3]], "kind": kind, "angle": float(v[4]) if v.size() > 4 else 0.0}
 
 
 # ── Saving ─────────────────────────────────────────────────────────────────────
