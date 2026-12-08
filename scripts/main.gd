@@ -528,6 +528,9 @@ func _pinch_start() -> void:
 
 
 func _view_at(p: Vector2) -> String:
+	for c in [_line_panel, _fold_bar]:
+		if c.visible and c.get_global_rect().has_point(p):
+			return ""  # on a panel over the view: its buttons have it
 	if flat.visible and Rect2(flat.position, flat.size).has_point(p):
 		return "flat"
 	if fold.visible and Rect2(fold.position, fold.size).has_point(p):
