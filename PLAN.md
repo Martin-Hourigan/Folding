@@ -27,7 +27,9 @@ result, flatten it back to the pattern. Origami-capable later, not the aim.
 ## Not done
 
 - The bend doesn't change the flat pattern (no allowance worked out for you).
-- Faces that touch at an angle (not flat together) can still pass through.
+- Folds stop when the sheet bumps into itself, judged on the middle of the
+  sheet, so faces can sink up to half a thickness into each other first.
+- Mirror is left to right only.
 
 - Faces passing through each other aren't caught.
 - Curved bends and curved cuts.

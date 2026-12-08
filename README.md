@@ -16,6 +16,7 @@ Release: `python tools/release.py 0.2 "what changed"`.
 | Fold / Cut | drag on the sheet to draw a fold or a cut. Ends snap to corners, line ends, crossings, middles and the centimetre grid |
 | Select | tap a line to pick it; drag an empty spot to move the sheet |
 | Base | tap the face that stays flat on the table (the pin) |
+| Mirror | lines drawn get a twin mirrored across the middle of the sheet (the purple line); changing or deleting one changes both |
 | picked line | drag its ends; Fold/Cut; the slider and M180..V180 set how far it folds; Flip; Delete; Sooner / Later: when it's folded |
 | Both / Flat / 3D | the two views side by side, or one at a time |
 | Fit | everything back in view |
@@ -34,7 +35,10 @@ bottom layer bends round the outside of the others: its bend is wider and
 takes more length. When a bend needs more than the face has, the fold is red
 (too thick): that's what stops paper being halved over and over. Faces that
 end up pressed flat against each other are kept a thickness apart, on the side
-they swung in from.
+they swung in from. A fold that would push the sheet through itself stops
+where it bumps (all the folds in that step stop together), and the picked
+line says how far it gets: set a triangle's last fold to 180 and it stops
+where it closes.
 
 On the sheet: cuts are solid red, valley folds blue dashes, mountain folds
 orange dash-dots, each with its angle. A grey fold folds nothing (it stops

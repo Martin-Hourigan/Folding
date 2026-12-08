@@ -16,6 +16,7 @@ const VALLEY := Color("1f5fbf")
 const MOUNTAIN := Color("d9731a")
 const LOOSE := Color("7d7d7d")
 const PICK := Color(1.0, 0.86, 0.2, 0.85)
+const MIRROR := Color("7b3fbf")
 
 var pat  # the Pattern
 var mode := "fold"  # fold, cut, pick, base
@@ -103,6 +104,10 @@ func drag(at: Vector2, rel: Vector2) -> void:
 			l.a = p
 		else:
 			l.b = p
+		var t: int = pat.twin_of(picked_line)
+		if t >= 0:
+			pat.lines[t].a = pat.mirrored(l.a)
+			pat.lines[t].b = pat.mirrored(l.b)
 		pat.build()
 	elif _panning or mode == "base":
 		off += rel
@@ -117,16 +122,22 @@ func release() -> void:
 			var cl: Array = pat.clip(from, _to)
 			if not cl.is_empty():
 				var before: Dictionary = pat.to_dict()
-				pat.lines.append({"a": cl[0], "b": cl[1], "kind": mode, "angle": 90.0 if mode == "fold" else 0.0, "step": pat.next_step()})
+				var at: int = pat.lines.size()
+				pat.add_line({"a": cl[0], "b": cl[1], "kind": mode, "angle": 90.0 if mode == "fold" else 0.0, "step": pat.next_step()})
 				pat.build()
-				picked_line = pat.lines.size() - 1
+				picked_line = at
 				changed.emit(before)
 				picked.emit()
 	elif _end >= 0:
 		_end = -1
 		var l: Dictionary = pat.lines[picked_line]
 		if l.a.distance_to(l.b) < 0.1:
+			var t: int = pat.twin_of(picked_line)
+			if t > picked_line:
+				pat.lines.remove_at(t)
 			pat.lines.remove_at(picked_line)
+			if t >= 0 and t < picked_line:
+				pat.lines.remove_at(t)
 			picked_line = -1
 			pat.build()
 			picked.emit()
@@ -168,6 +179,8 @@ func snap(at: Vector2, from = null, skip := -1) -> Array:
 			spots.append((pat.lines[i].a + pat.lines[i].b) * 0.5)
 	for e in [[Vector2(0, 0), Vector2(pat.w, 0)], [Vector2(0, 0), Vector2(0, pat.h)], [Vector2(pat.w, 0), Vector2(pat.w, pat.h)], [Vector2(0, pat.h), Vector2(pat.w, pat.h)]]:
 		spots.append((e[0] + e[1]) * 0.5)
+	if pat.mirror:
+		spots.append(Vector2(pat.w * 0.5, pat.h * 0.5))
 	if skip >= 0:  # the end being dragged shouldn't stick to itself
 		var l: Dictionary = pat.lines[skip]
 		spots = spots.filter(func(s): return s.distance_to(l.a) > 0.001 and s.distance_to(l.b) > 0.001)
@@ -187,6 +200,8 @@ func snap(at: Vector2, from = null, skip := -1) -> Array:
 	for i in pat.lines.size():
 		if i != skip:
 			segs.append([pat.lines[i].a, pat.lines[i].b])
+	if pat.mirror:
+		segs.append([Vector2(pat.w * 0.5, 0), Vector2(pat.w * 0.5, pat.h)])
 	for s in segs:
 		var q := Geometry2D.get_closest_point_to_segment(p, s[0], s[1])
 		if q.distance_to(p) < bd:
@@ -222,9 +237,14 @@ func _draw() -> void:
 	_grid()
 	var ink := Color(0, 0, 0, 0.55)
 	draw_polyline(PackedVector2Array([px(Vector2.ZERO), px(Vector2(pat.w, 0)), px(Vector2(pat.w, pat.h)), px(Vector2(0, pat.h)), px(Vector2.ZERO)]), ink, 2.0, true)
+	if pat.mirror:
+		_dashed(px(Vector2(pat.w * 0.5, 0)), px(Vector2(pat.w * 0.5, pat.h)), MIRROR, 2.0, [4.0, 6.0])
 	if picked_line >= 0 and picked_line < pat.lines.size():
 		var l: Dictionary = pat.lines[picked_line]
 		draw_line(px(l.a), px(l.b), PICK, 10.0, true)
+		var t: int = pat.twin_of(picked_line)
+		if t >= 0:
+			draw_line(px(pat.lines[t].a), px(pat.lines[t].b), Color(PICK, 0.4), 10.0, true)
 	for i in pat.lines.size():
 		_line(i, false)
 	for i in pat.lines.size():
@@ -248,6 +268,8 @@ func _draw() -> void:
 			_dashed(px(_from), px(_to), col, 3.0, [10.0, 7.0])
 		draw_circle(px(_from), 5.0, col)
 		draw_circle(px(_to), 7.0 if _to_snapped else 4.0, col, not _to_snapped, 2.0, true)
+		if pat.mirror:
+			_dashed(px(pat.mirrored(_from)), px(pat.mirrored(_to)), Color(col, 0.5), 3.0, [10.0, 7.0] if mode == "fold" else [30.0, 0.0])
 		_length(_from, _to)
 
 

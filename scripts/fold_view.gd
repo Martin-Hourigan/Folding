@@ -16,6 +16,7 @@ var t := 1.0  # how far folded
 var picked_line := -1
 var clash := {}
 var strain := {}
+var stopped := {}  # line -> how far it gets before it bumps (degrees)
 var steps := 0
 var line_steps := {}  # line -> the step it's folded in (1, 2, ...)
 var yaw := 0.6
@@ -92,6 +93,7 @@ func rebuild() -> void:
 	var r: Dictionary = pat.fold(t)
 	clash = r.clash
 	strain = r.strain
+	stopped = r.stopped
 	steps = r.steps
 	line_steps = {}
 	for h in r.step:

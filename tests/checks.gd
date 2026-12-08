@@ -22,6 +22,8 @@ func _init() -> void:
 	_halved()
 	_too_thick()
 	_examples()
+	_bump()
+	_mirror()
 	print("errors: %d" % errors)
 	quit(1 if errors else 0)
 
@@ -255,3 +257,35 @@ func _examples() -> void:
 		p.from_dict(Examples.make(e))
 		var r: Dictionary = p.fold(1.0)
 		check(r.clash.is_empty() and r.strain.is_empty(), "example %s folds (%s %s)" % [e, r.clash, r.strain])
+		check(r.stopped.is_empty(), "example %s folds all the way (%s)" % [e, r.stopped])
+
+
+func _bump() -> void:
+	# a strip folded into a triangle: two valley folds asked for 180 stop when
+	# the end meets the start (120 each)
+	for mm in [0.0, 3.0]:
+		var p = _pat([[Vector2(10, 0), Vector2(10, 10), "fold", 180], [Vector2(20, 0), Vector2(20, 10), "fold", 180]], 30.0, 10.0, mm)
+		for l in p.lines:
+			l.step = 1
+		p.base = Vector2(5, 5)
+		p.build()
+		var r: Dictionary = p.fold(1.0)
+		check(r.stopped.size() == 2, "triangle folds stop (%s mm)" % mm)
+		for a in r.stopped.values():
+			check(a > 105.0 and a < 135.0, "triangle stops near 120 (%s at %s mm)" % [a, mm])
+	# one fold over that has room goes all the way
+	var q = _pat([[Vector2(10, 0), Vector2(10, 10), "fold", 180]], 30.0, 10.0, 3.0)
+	check(q.fold(1.0).stopped.is_empty(), "a fold over with room isn't stopped")
+
+
+func _mirror() -> void:
+	var p = _pat([])
+	p.mirror = true
+	p.add_line({"a": Vector2(5, 0), "b": Vector2(5, 20), "kind": "fold", "angle": 90.0, "step": 1})
+	check(p.lines.size() == 2 and p.lines[1].a.is_equal_approx(Vector2(25, 0)), "mirror adds the twin")
+	check(p.twin_of(0) == 1 and p.twin_of(1) == 0, "twins know each other")
+	p.add_line({"a": Vector2(0, 10), "b": Vector2(30, 10), "kind": "cut", "angle": 0.0, "step": 2})
+	check(p.lines.size() == 3 and p.twin_of(2) == -1, "a line that is its own mirror has no twin")
+	var q = Pattern.new()
+	q.from_dict(p.to_dict())
+	check(q.mirror and q.twin_of(1) == 0, "mirror saves")

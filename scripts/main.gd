@@ -36,6 +36,7 @@ var _zoom := 1.0  # dev: the 3D view this much closer
 # the bar, the line panel, the fold controls, the menu
 var _tools := {}
 var _grid_btn: Button
+var _mirror_btn: Button
 var _view_btn: Button
 var _update_btn: Button
 var _line_panel: PanelContainer
@@ -211,6 +212,8 @@ func _build_bar() -> void:
 	_grid_btn = _btn("Grid", func(): flat.grid = _grid_btn.button_pressed; flat.queue_redraw(), true)
 	_grid_btn.button_pressed = true
 	bar.add_child(_grid_btn)
+	_mirror_btn = _btn("Mirror", _set_mirror, true)
+	bar.add_child(_mirror_btn)
 	_view_btn = _btn("Both", _next_view)
 	_view_btn.custom_minimum_size.x = 84
 	bar.add_child(_view_btn)
@@ -574,6 +577,7 @@ func _after() -> void:
 	_refresh_line_panel()
 	_stuff_btns[pat.stuff].button_pressed = true
 	_mm_spin.set_value_no_signal(pat.card_mm)
+	_mirror_btn.set_pressed_no_signal(pat.mirror)
 	_save_current()
 
 
@@ -605,6 +609,8 @@ func _refresh_line_panel() -> void:
 		_angle_lbl.text += "  (folds nothing)"
 	elif fold.strain.has(i):
 		_angle_lbl.text += "  (too thick)"
+	elif fold.stopped.has(i):
+		_angle_lbl.text += "  (stops at %d°)" % roundi(absf(fold.stopped[i]))
 	elif fold.clash.has(i):
 		_angle_lbl.text += "  (doesn't meet)"
 	_step_lbl.text = "Fold %d of %d" % [fold.line_steps.get(i, 0), fold.steps] if fold.line_steps.has(i) else "Not folded"
@@ -615,9 +621,10 @@ func _set_kind(k: String) -> void:
 	if i < 0 or pat.lines[i].kind == k:
 		return
 	var before: Dictionary = pat.to_dict()
-	pat.lines[i].kind = k
-	if k == "fold" and pat.lines[i].angle == 0.0:
-		pat.lines[i].angle = 90.0
+	for j in _pair(i):
+		pat.lines[j].kind = k
+		if k == "fold" and pat.lines[j].angle == 0.0:
+			pat.lines[j].angle = 90.0
 	pat.build()
 	_changed(before)
 	_layout()
@@ -628,7 +635,8 @@ func _set_angle(v: float, how: String) -> void:
 	if i < 0 or pat.lines[i].angle == v:
 		return
 	var before: Dictionary = pat.to_dict()
-	pat.lines[i].angle = clampf(v, -180.0, 180.0)
+	for j in _pair(i):
+		pat.lines[j].angle = clampf(v, -180.0, 180.0)
 	_changed(before, "angle %d" % i if how == "slide" else "")
 
 
@@ -654,7 +662,8 @@ func _move_step(by: int) -> void:
 	for l in pat.lines:
 		if int(l.step) == to:
 			l.step = mine
-	pat.lines[i].step = to
+	for j in _pair(i):
+		pat.lines[j].step = to
 	_changed(before)
 
 
@@ -663,11 +672,27 @@ func _delete_line() -> void:
 	if i < 0:
 		return
 	var before: Dictionary = pat.to_dict()
-	pat.lines.remove_at(i)
+	var gone := _pair(i)
+	gone.sort()
+	gone.reverse()
+	for j in gone:
+		pat.lines.remove_at(j)
 	pat.build()
 	flat.picked_line = -1
 	_changed(before)
 	_picked()
+
+
+## Line i and its mirror twin (if it has one).
+func _pair(i: int) -> Array:
+	var t: int = pat.twin_of(i)
+	return [i] if t < 0 else [i, t]
+
+
+func _set_mirror() -> void:
+	var before: Dictionary = pat.to_dict()
+	pat.mirror = _mirror_btn.button_pressed
+	_changed(before)
 
 
 func _undo() -> void:

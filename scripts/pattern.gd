@@ -13,7 +13,8 @@ var w := 30.0
 var h := 20.0
 var stuff := "card"  # card or paper
 var card_mm := 3.0     # how thick the cardboard is
-var lines: Array = []  # {a: Vector2, b: Vector2, kind: "cut"/"fold", angle: degrees (+ valley, - mountain), step: which fold first}
+var lines: Array = []  # {a: Vector2, b: Vector2, kind: "cut"/"fold", angle: degrees (+ valley, - mountain), step: which fold first, twin: pair id (-1 none)}
+var mirror := false    # lines drawn get a twin mirrored across the middle
 var base := Vector2(-1, -1)  # a point in the face that stays flat; off the sheet: the biggest face
 
 # worked out by build()
@@ -27,6 +28,9 @@ var root := -1          # the face that stays flat
 var main_piece := -1
 var _he := {}           # half-edge u*N+v -> face (-1 outside)
 var _adj: Array = []    # face -> [hinges]
+var _plan_key := ""     # the sheet the fold plan was worked out for
+var _plan_done := {}
+var _insets: Array = [] # face -> its outline pulled in a little (for bumping)
 
 
 # ── Saving ─────────────────────────────────────────────────────────────────────
@@ -34,8 +38,8 @@ var _adj: Array = []    # face -> [hinges]
 func to_dict() -> Dictionary:
 	var ls := []
 	for l in lines:
-		ls.append({"a": [l.a.x, l.a.y], "b": [l.b.x, l.b.y], "kind": l.kind, "angle": l.angle, "step": l.step})
-	return {"w": w, "h": h, "stuff": stuff, "card_mm": card_mm, "base": [base.x, base.y], "lines": ls}
+		ls.append({"a": [l.a.x, l.a.y], "b": [l.b.x, l.b.y], "kind": l.kind, "angle": l.angle, "step": l.step, "twin": l.get("twin", -1)})
+	return {"w": w, "h": h, "stuff": stuff, "card_mm": card_mm, "mirror": mirror, "base": [base.x, base.y], "lines": ls}
 
 
 func from_dict(d: Dictionary) -> void:
@@ -43,11 +47,12 @@ func from_dict(d: Dictionary) -> void:
 	h = float(d.get("h", 20.0))
 	stuff = str(d.get("stuff", "card"))
 	card_mm = float(d.get("card_mm", 3.0))
+	mirror = bool(d.get("mirror", false))
 	var b: Array = d.get("base", [-1, -1])
 	base = Vector2(b[0], b[1])
 	lines = []
 	for l in d.get("lines", []):
-		lines.append({"a": Vector2(l.a[0], l.a[1]), "b": Vector2(l.b[0], l.b[1]), "kind": str(l.kind), "angle": float(l.angle), "step": int(l.get("step", lines.size() + 1))})
+		lines.append({"a": Vector2(l.a[0], l.a[1]), "b": Vector2(l.b[0], l.b[1]), "kind": str(l.kind), "angle": float(l.angle), "step": int(l.get("step", lines.size() + 1)), "twin": int(l.get("twin", -1))})
 	build()
 
 
@@ -81,6 +86,42 @@ func next_step() -> int:
 	for l in lines:
 		most = maxi(most, int(l.step))
 	return most + 1
+
+
+## Point p mirrored across the middle of the sheet (left to right).
+func mirrored(p: Vector2) -> Vector2:
+	return Vector2(w - p.x, p.y)
+
+
+## The other line of line i's mirrored pair, or -1.
+func twin_of(i: int) -> int:
+	var t: int = lines[i].get("twin", -1)
+	if t < 0:
+		return -1
+	for j in lines.size():
+		if j != i and lines[j].get("twin", -1) == t:
+			return j
+	return -1
+
+
+## Add line l (and, in mirror mode, its mirror image, unless it's its own).
+func add_line(l: Dictionary) -> void:
+	l.twin = -1
+	lines.append(l)
+	if not mirror:
+		return
+	var ma := mirrored(l.a)
+	var mb := mirrored(l.b)
+	if (ma.distance_to(l.a) < 0.01 and mb.distance_to(l.b) < 0.01) or (ma.distance_to(l.b) < 0.01 and mb.distance_to(l.a) < 0.01):
+		return
+	var t := 0
+	for o in lines:
+		t = maxi(t, int(o.get("twin", -1)) + 1)
+	l.twin = t
+	var m := l.duplicate()
+	m.a = ma
+	m.b = mb
+	lines.append(m)
 
 
 ## The line nearest point p (cm) within reach, or -1.
@@ -409,57 +450,31 @@ func shown(f: int) -> bool:
 ## outside of the others, so its bend is wider.
 ## {tf: [Transform3D per face], depth: [int per face], bends: [per hinge],
 ##  nest: {hinge: layers inside}, step: {hinge: step}, steps: how many,
-##  clash: {line: true}, strain: {line: true}}
+##  clash: {line: true}, strain: {line: true}, stopped: {line: degrees}}
 ## clash: folds that would have to be in two places at once (round a loop of
 ## faces whose angles don't agree). strain: folds the sheet is too thick for
-## (the bend needs more than the face has).
+## (the bend needs more than the face has). stopped: folds that bump into
+## the sheet before they get all the way, and how far they get.
 func fold(amount := 1.0) -> Dictionary:
 	var th := thickness()
-	var order := []
-	for l in lines:
-		if l.kind == "fold" and l.angle != 0.0 and not int(l.step) in order:
-			order.append(int(l.step))
-	order.sort()
-	var step := {}
-	var nest := {}
-	var n := 0
-	for st in order:
-		var now := []
-		for hi in hinges.size():
-			if not step.has(hi) and int(lines[hinges[hi].line].step) == st and lines[hinges[hi].line].angle != 0.0:
-				now.append(hi)
-		if now.is_empty():
-			continue
-		var done := {}
-		for hi in step:
-			done[hi] = 1.0
-		var pre := _place(done, nest, th)
-		_separate(pre, th)
-		# folds lying along these through the stack fold with them
-		for hi in hinges.size():
-			if not step.has(hi) and not hi in now and lines[hinges[hi].line].angle != 0.0:
-				for o in now.duplicate():
-					if _along(pre, hi, o, th, false):
-						now.append(hi)
-						break
-		for hi in now:
-			step[hi] = n
-		for hi in now:
-			var k := 0
-			for o in now:
-				if o != hi and _along(pre, o, hi, th, true):
-					k += 1
-			if k > 0:
-				nest[hi] = k
-		n += 1
+	var plan := _plan(th)
+	var step: Dictionary = plan.step
+	var nest: Dictionary = plan.nest
+	var stop: Array = plan.stop
+	var n: int = stop.size()
 	var part := {}
 	for hi in step:
-		part[hi] = clampf(amount * n - step[hi], 0.0, 1.0)
+		part[hi] = clampf(amount * n - step[hi], 0.0, 1.0) * stop[step[hi]]
 	var r := _place(part, nest, th)
 	_separate(r, th)
 	r.nest = nest
 	r.step = step
 	r.steps = n
+	var stopped := {}
+	for hi in step:
+		if stop[step[hi]] < 0.999:
+			stopped[hinges[hi].line] = float(lines[hinges[hi].line].angle) * stop[step[hi]]
+	r.stopped = stopped
 	var most := 0
 	for k in nest.values():
 		most = maxi(most, k)
@@ -476,11 +491,168 @@ func fold(amount := 1.0) -> Dictionary:
 				var p := Vector3(c.x, y, c.y)
 				if (want * p).distance_to(r.tf[b.c] * p) > reach:
 					clash[hg.line] = true
-		if b.s > 0.0 and (b.s > _depth_from(b.p, hg) or b.s > _depth_from(b.c, hg)):
+		var full: float = b.r * absf(deg_to_rad(float(lines[hg.line].angle))) * 0.5  # the bend all the way
+		if full > 0.0 and (full > _depth_from(b.p, hg) or full > _depth_from(b.c, hg)):
 			strain[hg.line] = true
 	r.clash = clash
 	r.strain = strain
 	return r
+
+
+## Which step each hinge folds in, how many layers are inside its bend, and
+## how far each step gets (0..1) before something bumps into the sheet.
+func _plan(th: float) -> Dictionary:
+	var key := var_to_str(to_dict())
+	if key == _plan_key:
+		return _plan_done
+	var order := []
+	for l in lines:
+		if l.kind == "fold" and l.angle != 0.0 and not int(l.step) in order:
+			order.append(int(l.step))
+	order.sort()
+	_insets = []
+	var m := _bump_margin(th)
+	for f in faces:
+		var a := absf(_area(f.poly))
+		var ins: Array = Geometry2D.offset_polygon(f.poly, -m)
+		var got := 0.0
+		for q in ins:
+			got += absf(_area(q))
+		if got > a:
+			ins = Geometry2D.offset_polygon(f.poly, m)
+		_insets.append(ins)
+	var step := {}
+	var nest := {}
+	var stop := []
+	for st in order:
+		var now := []
+		for hi in hinges.size():
+			if not step.has(hi) and int(lines[hinges[hi].line].step) == st and lines[hinges[hi].line].angle != 0.0:
+				now.append(hi)
+		if now.is_empty():
+			continue
+		var done := {}
+		for hi in step:
+			done[hi] = stop[step[hi]]
+		var pre := _place(done, nest, th)
+		_separate(pre, th)
+		# folds lying along these through the stack fold with them
+		for hi in hinges.size():
+			if not step.has(hi) and not hi in now and lines[hinges[hi].line].angle != 0.0:
+				for o in now.duplicate():
+					if _along(pre, hi, o, th, false):
+						now.append(hi)
+						break
+		for hi in now:
+			step[hi] = stop.size()
+		for hi in now:
+			var k := 0
+			for o in now:
+				if o != hi and _along(pre, o, hi, th, true):
+					k += 1
+			if k > 0:
+				nest[hi] = k
+		stop.append(_stop_at(now, done, nest, th))
+	_plan_key = key
+	_plan_done = {"step": step, "nest": nest, "stop": stop}
+	return _plan_done
+
+
+## How far the hinges in now can fold together (0..1) before the sheet runs
+## into itself somewhere it didn't already touch.
+func _stop_at(now: Array, done: Dictionary, nest: Dictionary, th: float) -> float:
+	var part := done.duplicate()
+	var hits_at := func(u: float) -> Dictionary:
+		for hi in now:
+			part[hi] = u
+		var r := _place(part, nest, th)
+		_separate(r, th)
+		return _hits(r, th)
+	var was: Dictionary = hits_at.call(0.0)
+	var new_hit := func(u: float) -> bool:
+		for k in hits_at.call(u):
+			if not was.has(k):
+				return true
+		return false
+	const LOOKS := 18
+	var lo := 0.0
+	var hi := -1.0
+	for k in range(1, LOOKS + 1):
+		var u := float(k) / LOOKS
+		if new_hit.call(u):
+			hi = u
+			break
+		lo = u
+	if hi < 0.0:
+		return 1.0
+	for _k in 8:
+		var mid := (lo + hi) * 0.5
+		if new_hit.call(mid):
+			hi = mid
+		else:
+			lo = mid
+	return lo
+
+
+## How far one face has to go into another before it counts as bumping.
+func _bump_margin(th: float) -> float:
+	return maxf(th * 0.5, 0.02)
+
+
+## Pairs of faces (Vector2i, lower first) going through each other in r: the
+## line where their planes cross runs through the inside of both. Faces
+## folded flat onto each other are kept apart by _separate, and faces joined
+## by a fold meet along it.
+func _hits(r: Dictionary, th: float) -> Dictionary:
+	var out := {}
+	var m := _bump_margin(th)
+	var joined := {}
+	for hg in hinges:
+		joined[Vector2i(mini(hg.f, hg.g), maxi(hg.f, hg.g))] = true
+	for i in faces.size():
+		if not shown(i) or _insets[i].is_empty():
+			continue
+		for j in range(i + 1, faces.size()):
+			if faces[j].piece != faces[i].piece or _insets[j].is_empty() or joined.has(Vector2i(i, j)):
+				continue
+			var ti: Transform3D = r.tf[i]
+			var tj: Transform3D = r.tf[j]
+			var ni := ti.basis.y.normalized()
+			var nj := tj.basis.y.normalized()
+			var d := ni.cross(nj)
+			if d.length() < 0.05:
+				continue
+			d = d.normalized()
+			var hi_ := ni.dot(ti.origin)
+			var hj := nj.dot(tj.origin)
+			var c := ni.dot(nj)
+			var p := ((hi_ - hj * c) * ni + (hj - hi_ * c) * nj) / (1.0 - c * c)
+			var si := _span(ti, _insets[i], p, d)
+			if si.is_empty():
+				continue
+			var sj := _span(tj, _insets[j], p, d)
+			for x in si:
+				for y in sj:
+					if minf(x[1], y[1]) - maxf(x[0], y[0]) > m:
+						out[Vector2i(i, j)] = true
+	return out
+
+
+## Where the line p + t d runs inside polys (face outlines placed by tf): [[t0, t1]].
+func _span(tf: Transform3D, polys: Array, p: Vector3, d: Vector3) -> Array:
+	var inv := tf.affine_inverse()
+	var a := inv * (p - d * 1000.0)
+	var b := inv * (p + d * 1000.0)
+	var seg := PackedVector2Array([Vector2(a.x, a.z), Vector2(b.x, b.z)])
+	var out := []
+	for poly in polys:
+		for piece in Geometry2D.intersect_polyline_with_polygon(seg, poly):
+			if piece.size() < 2:
+				continue
+			var t0 := (tf * Vector3(piece[0].x, 0, piece[0].y) - p).dot(d)
+			var t1 := (tf * Vector3(piece[-1].x, 0, piece[-1].y) - p).dot(d)
+			out.append([minf(t0, t1), maxf(t0, t1)])
+	return out
 
 
 ## part: how far each hinge is folded (0..1 of its angle; missing: flat).
